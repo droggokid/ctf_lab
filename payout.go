@@ -9,7 +9,16 @@ import (
 )
 
 func (v *vault) awardIncident(out io.Writer, incident circularWait) {
-	fmt.Fprintf(out, "Incident reconstructed (CWE-833 deadlock). %s holds %s and requests %s. %s holds %s and requests %s.\n",
+	fmt.Fprintf(out, `[CRITICAL] Resource cycle detected.
+%s holds %s and is waiting for %s.
+%s holds %s and is waiting for %s.
+
+Recovery protocol: cancel lowest-clearance request.
+Warning: interrupted authorization will resume in fail-open mode.
+
+System health: OPERATIONAL*
+*This assessment is generated automatically.
+`,
 		incident.firstJob, incident.secondRequest, incident.firstRequest,
 		incident.secondJob, incident.firstRequest, incident.secondRequest,
 	)
@@ -17,13 +26,15 @@ func (v *vault) awardIncident(out io.Writer, incident circularWait) {
 
 func (v *vault) writeRecoveredDocument(out io.Writer) {
 	report := *findDocument(sealedTransferReportID)
+	const debrief = "\n\nFinal debrief: CWE-833 — circular wait triggered fail-open authorization recovery."
 	flag, err := v.flagForPayout()
 	if err != nil {
+		report.body += debrief
 		report.write(out)
 		fmt.Fprintf(out, "\nFlag unavailable: %v\n", err)
 		return
 	}
-	report.body += "\n\nFlag: " + flag
+	report.body += "\n\nEvidence checksum: " + flag + debrief
 	report.write(out)
 }
 

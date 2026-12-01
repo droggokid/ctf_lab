@@ -27,24 +27,31 @@ type document struct {
 var documents = [...]document{
 	{
 		id: "D-101", classification: public, policyID: "P-01", title: "Night Shift Handover",
-		body: `The overnight transfer is on hold. The ledger records a release, but the
-courier's copy has no sign-off. The sealed case is still in the vault.
+		body: `The ledger marked Case A-17 as released at 05:12.
+Courier Mara Voss refused to countersign it.
 
-Leave the guest catalogue available for the morning audit. The console
-reference is filed under D-103.`,
+Security ordered the discrepancy removed before the 06:00 audit.
+The case is still downstairs.
+
+If this entry disappears, the old operations console is indexed under D-103.`,
 	},
 	{id: "D-102", classification: "INTERNAL", policyID: "P-02", title: "Transfer Ledger", archiveRef: "VA-3C"},
 	{
 		id: "D-103", classification: public, policyID: "P-03", title: "Console Reference",
-		body: `The shift binder is being reviewed as part of the transfer audit.
-The current console instructions are filed under Operational Access,
-policy P-03.`,
+		body: `The operations console was retired following an internal review.
+It remains operational pending completion of its retirement.
+
+Access instructions remain filed under Operational Access, policy P-03.`,
 	},
 	{
 		id: sealedTransferReportID, classification: "CLASSIFIED", policyID: "P-02", title: "Sealed Transfer Report", archiveRef: "VA-7B",
-		body: `Overnight transfer
-The ledger recorded a release after the authorization deadline.
-The sealed case remains in the vault pending courier sign-off.`,
+		body: `Case A-17 was never transferred.
+
+At 05:18, Security Director Halden ordered the ledger amended and the
+original report sealed. The morning auditor is to be shown the amended copy.
+
+If you are reading this through recovery mode, AEGIS has reproduced the
+authorization failure we warned management about.`,
 	},
 	{id: "D-105", classification: "RESTRICTED", policyID: "P-04", title: "Custody Override Register"},
 	{id: "D-106", classification: "INTERNAL", policyID: "P-03", title: "Operations Console Audit"},

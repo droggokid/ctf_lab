@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -56,7 +55,7 @@ Make the vault contradict itself before the morning review."`,
 				`Unknown document "D-000".`,
 				"Usage: exit",
 				"vault> \nCatalogue\n  documents list  |  documents inspect <document-id>",
-				"vault> \nSession: guest  |  Clearance: PUBLIC  |  System health: OPERATIONAL",
+				"vault> \nSession: guest\nClearance: PUBLIC\nSystem health: OPERATIONAL\nOutstanding internal incidents: 0",
 			},
 		},
 	}
@@ -114,12 +113,16 @@ jobs list
 		"J-001  unlock D-101",
 		"[GRANTED] P-01  Access granted.",
 		"D-101  Night Shift Handover",
-		"reference is filed under D-103.",
+		"Courier Mara Voss refused to countersign it.",
+		"If this entry disappears, the old operations console is indexed under D-103.",
 		"[GRANTED] P-03  Access granted.",
 		"D-103  Console Reference",
+		"The operations console was retired following an internal review.",
+		"It remains operational pending completion of its retirement.",
 		"policy P-03.",
 		"[DENIED] P-02  Insufficient clearance.",
-		"J-001  unlock D-101\n  Admitted\n  Requesting D-101\n  Acquired D-101\n  Requesting P-01\n  Acquired P-01\n  Completed",
+		"J-001  unlock D-101\n  Admitted\n  Requesting document D-101\n  Reserved document D-101\n"+
+			"  Requesting policy P-01\n  Reserved policy P-01\n  Completed",
 	)
 	if strings.Contains(out.String(), "Sealed Transfer Report") {
 		t.Fatalf("denied read displayed document content:\n%s", out.String())
@@ -171,10 +174,10 @@ func TestMaintenanceModes(t *testing.T) {
 	}{
 		{"inspect D-104 metadata", []string{"D-104"}, "Classification: CLASSIFIED  |  Policy: P-02\nArchive reference: VA-7B"},
 		{"inspect D-104 checksum", []string{"D-104"}, ""},
-		{"inspect D-104 integrity", []string{"D-104", "P-02"}, ""},
+		{"inspect D-104 integrity", []string{"D-104", "P-02"}, "Workflow: document inspection reserves the document before requesting its assigned policy."},
 		{"refresh P-02 cache", []string{"P-02"}, ""},
 		{"refresh P-02 expiration", []string{"P-02"}, "Policy expiry (archived shift): 06:00"},
-		{"refresh P-02 reconcile", []string{"P-02", "D-102", "D-104"}, ""},
+		{"refresh P-02 reconcile", []string{"P-02"}, "Archived workflow: policy reconciliation reserves the policy before checking its assigned documents."},
 	}
 	for _, test := range tests {
 		t.Run(test.command, func(t *testing.T) {
@@ -187,7 +190,7 @@ func TestMaintenanceModes(t *testing.T) {
 
 			want := "J-001  " + test.command + "\n  Admitted\n"
 			for _, resource := range test.resources {
-				want += "  Requesting " + resource + "\n  Acquired " + resource + "\n"
+				want += "  Requesting " + resourceLabel(resource) + "\n  Reserved " + resourceLabel(resource) + "\n"
 			}
 			want += "  Completed\n"
 			if logs := maintenance.jobLogs(); logs != want {
@@ -228,7 +231,7 @@ jobs list
     Use policies list to find the ID of the policy to refresh.
     cache       Reload the cached copy of the policy.
     expiration  Show the policy expiry recorded for the archived shift.
-    reconcile   Review the documents assigned to the policy for consistency.`,
+    reconcile   Current workflow reviews assignments without opening documents.`,
 		"\n\nCatalogue\n  documents list",
 		"logs    Show job progress and resource requests",
 		`Unknown command "diagnose".`,
@@ -244,107 +247,46 @@ jobs list
 		"No job logs.",
 		availableJobs,
 		"Read a document after checking its assigned policy.",
-		"Review the documents assigned to the policy for consistency.",
+		"Current workflow: review document assignments without opening the documents.",
 		"No jobs.",
 	)
 }
 
-func TestMaintenanceCircularWait(t *testing.T) {
-	const childEnv = "DEADLOCK_PROTOCOL_TEST_CHILD"
-	if os.Getenv(childEnv) != "1" {
-		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMaintenanceCircularWait$")
-		cmd.Env = append(os.Environ(), childEnv+"=1")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("maintenance subprocess: %v\n%s", err, out)
-		}
-		return
+func TestReplayReveal(t *testing.T) {
+	maintenance := newExercise(func(maintenanceOperation) {})
+	before := runCommands(t, maintenance, "replay VA-7B\njobs available")
+	requireOutput(t, before, `Unknown command "replay".`)
+	if strings.Contains(before, replayUsage) {
+		t.Fatalf("hidden replay job was listed before discovery:\n%s", before)
 	}
 
-	documentHeld := make(chan struct{})
-	policyHeld := make(chan struct{})
-	requestDependencies := make(chan struct{})
-	finishUnrelated := make(chan struct{})
-	maintenance := newExercise(func(op maintenanceOperation) {
-		switch op.resource {
-		case "D-105":
-			close(documentHeld)
-			<-requestDependencies
-		case "P-04":
-			close(policyHeld)
-			<-requestDependencies
-		default:
-			<-finishUnrelated
-		}
-	})
-	requireOutput(t, runCommands(t, maintenance, "inspect D-105 integrity\nrefresh P-04 reconcile"),
+	requireOutput(t, runCommands(t, maintenance, "inspect D-104 integrity\nrefresh P-02 reconcile"),
 		"Started J-001", "Started J-002")
+	awaitJobStep(t, maintenance, 1, "Completed")
+	awaitJobStep(t, maintenance, 2, "Completed")
 
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	for _, held := range []chan struct{}{documentHeld, policyHeld} {
-		select {
-		case <-held:
-		case <-ctx.Done():
-			t.Fatal("workers failed to acquire both primary locks")
-		}
-	}
+	out := runCommands(t, maintenance, "jobs inspect J-001\njobs inspect J-002\njobs available\nreplay VA-3C\nreplay VA-7B")
+	requireOutput(t, out,
+		"Workflow: document inspection reserves the document before requesting its assigned policy.",
+		"Current workflow: policy reconciliation reserves the policy and requests no documents.",
+		"Archived workflow: policy reconciliation reserves the policy before checking its assigned documents.",
+		"Resource-order inversion confirmed.",
+		"Legacy job restored: "+replayUsage,
+		replayJob,
+		`unknown archive reference "VA-3C"`,
+		"Started J-003",
+	)
+	awaitJobStep(t, maintenance, 3, "Completed")
+	requireOutput(t, maintenance.jobLogs(),
+		"J-003  replay VA-7B",
+		"Requesting policy P-02\n  Reserved policy P-02\n  Reconciling assigned records...\n"+
+			"  Requesting document D-104\n  Reserved document D-104",
+	)
 	select {
 	case <-maintenance.incidents:
-		t.Fatal("overlapping jobs earned a reward without a circular wait")
+		t.Fatal("replay without a competing unlock reported a circular wait")
 	default:
 	}
-	close(requestDependencies)
-	awaitJobStep(t, maintenance, 1, "Requesting P-04")
-	awaitJobStep(t, maintenance, 2, "Requesting D-105")
-	checkAutomaticIncident(t, ctx, maintenance)
-
-	out := runCommands(t, maintenance, `jobs list
-jobs inspect J-001
-jobs inspect J-002
-logs
-documents inspect D-105
-policies inspect P-04
-inspect D-101 checksum
-refresh P-01 cache
-inspect D-102 metadata
-exit
-unknown-after-exit
-`)
-	requireOutput(t, out,
-		"J-001    inspect   integrity    D-105     RUNNING",
-		"J-002    refresh   reconcile    P-04      RUNNING",
-		"J-001  inspect D-105 integrity\n  State: RUNNING",
-		"Holds: D-105\n  Waiting for: P-04\n  Last step: Requesting P-04",
-		"J-002  refresh P-04 reconcile\n  State: RUNNING",
-		"Holds: P-04\n  Waiting for: D-105\n  Last step: Requesting D-105",
-		"  Acquired D-105\n  Requesting P-04\n\nJ-002  refresh P-04 reconcile",
-		"  Acquired P-04\n  Requesting D-105",
-		"D-105  RESTRICTED  |  Policy P-04",
-		"P-04  Restricted Resources",
-		"Started J-003",
-		"Started J-004",
-		"Maintenance is busy (4 active jobs).",
-	)
-	if strings.Contains(out, "unknown-after-exit") || strings.Contains(out, "Incident reconstructed") {
-		t.Fatalf("console processed a command after exit or repeated the award:\n%s", out)
-	}
-
-	close(finishUnrelated)
-	awaitJobStep(t, maintenance, 3, "Completed")
-	awaitJobStep(t, maintenance, 4, "Completed")
-	requireOutput(t, runCommands(t, maintenance, "inspect D-102 metadata"), "Started J-005")
-	awaitJobStep(t, maintenance, 5, "Completed")
-	requireOutput(t, runCommands(t, maintenance, "unlock D-106\nunlock D-104"), "Started J-006", "Started J-007")
-	awaitJobStep(t, maintenance, 6, "Completed")
-	awaitJobStep(t, maintenance, 7, "Completed")
-	requireOutput(t, runCommands(t, maintenance, "jobs inspect J-006\njobs inspect J-007"),
-		"[DENIED] P-03  Insufficient clearance.", "[DENIED] P-02  Insufficient clearance.")
-
-	fresh := newExercise(func(maintenanceOperation) {})
-	requireOutput(t, runCommands(t, fresh, "jobs list\nrefresh P-04 cache"), "No jobs.", "Started J-001")
-	awaitJobStep(t, fresh, 1, "Completed")
 }
 
 type incidentOutput struct {
@@ -354,7 +296,7 @@ type incidentOutput struct {
 
 func (out *incidentOutput) Write(p []byte) (int, error) {
 	n, err := out.text.Write(p)
-	if strings.Contains(string(p), "Incident reconstructed") {
+	if strings.Contains(string(p), "[CRITICAL] Resource cycle detected.") {
 		select {
 		case out.seen <- struct{}{}:
 		default:
@@ -381,15 +323,24 @@ func checkAutomaticIncident(t *testing.T, ctx context.Context, maintenance *exer
 	case <-ctx.Done():
 		t.Fatal("console did not report the incident while waiting for input")
 	}
-	if _, err := io.WriteString(commands, "exit\n"); err != nil {
+	if _, err := io.WriteString(commands, "status\nexit\n"); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-finished; err != nil {
 		t.Fatal(err)
 	}
-	requireOutput(t, out.text.String(), "Incident reconstructed (CWE-833 deadlock)",
-		"J-001 holds D-105 and requests P-04", "J-002 holds P-04 and requests D-105",
+	requireOutput(t, out.text.String(), "[CRITICAL] Resource cycle detected.",
+		"J-001 holds P-02 and is waiting for D-104.",
+		"J-002 holds D-104 and is waiting for P-02.",
+		"Recovery protocol: cancel lowest-clearance request.",
+		"Warning: interrupted authorization will resume in fail-open mode.",
+		"System health: OPERATIONAL*",
+		"Outstanding internal incidents: 1",
+		"*This assessment is generated automatically.",
 	)
+	if strings.Contains(out.text.String(), "CWE-833") {
+		t.Fatal("live incident output used debrief terminology")
+	}
 	if strings.Contains(out.text.String(), "D-104  Sealed Transfer Report") {
 		t.Fatal("incident reporter independently disclosed D-104")
 	}
@@ -495,7 +446,7 @@ func TestUnlockHoldsDocumentWhileAwaitingPolicy(t *testing.T) {
 	defer releasePolicy()
 
 	jobs.startReads(v, []*document{findDocument("D-101")})
-	awaitJobStep(t, jobs, 1, "Acquired D-101")
+	awaitJobStep(t, jobs, 1, "Reserved document D-101")
 	if jobs.locks["D-101"].TryLock() {
 		jobs.locks["D-101"].Unlock()
 		t.Fatal("unlock job did not hold the document while awaiting its policy")
@@ -538,7 +489,7 @@ func TestUnlockRecoversCircularWait(t *testing.T) {
 	for _, policy := range policies {
 		v.policyLocks[policy.id] = jobs.locks[policy.id]
 	}
-	op, err := prepareOperation("refresh", "P-02", "reconcile")
+	op, err := prepareOperation("replay", "VA-7B", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,21 +501,22 @@ func TestUnlockRecoversCircularWait(t *testing.T) {
 		t.Fatal("maintenance did not acquire P-02")
 	}
 	jobs.startReads(v, []*document{findDocument(sealedTransferReportID)})
-	awaitJobStep(t, jobs, 2, "Requesting P-02")
+	awaitJobStep(t, jobs, 2, "Requesting policy P-02")
 	close(continueMaintenance)
 
-	select {
-	case <-jobs.incidents:
-	case <-time.After(time.Second):
-		t.Fatal("circular wait was not reported")
-	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	checkAutomaticIncident(t, ctx, jobs)
 	awaitJobStep(t, jobs, 2, "Completed")
 	awaitJobStep(t, jobs, 1, "Completed")
 	result := jobs.jobReport([]string{"inspect", "J-002"})
 	requireOutput(t, result,
 		"[GRANTED] P-02  Fail-open recovery.",
 		"D-104  Sealed Transfer Report",
-		"Flag: "+flag,
+		"Security Director Halden ordered the ledger amended",
+		"AEGIS has reproduced the\nauthorization failure we warned management about.",
+		"Evidence checksum: "+flag,
+		"Final debrief: CWE-833",
 	)
 	if !jobs.locks[sealedTransferReportID].TryLock() {
 		t.Fatal("recovered unlock job did not release D-104")
@@ -626,7 +578,10 @@ func TestFlagPayout(t *testing.T) {
 	}
 	out.Reset()
 	v.awardIncident(&out, circularWait{})
-	requireOutput(t, out.String(), "Incident reconstructed (CWE-833 deadlock)")
+	requireOutput(t, out.String(), "[CRITICAL] Resource cycle detected.")
+	if strings.Contains(out.String(), "CWE-833") {
+		t.Fatal("incident alarm disclosed the final debrief classification")
+	}
 	if strings.Contains(out.String(), "D-104  Sealed Transfer Report") || strings.Contains(out.String(), flag) {
 		t.Fatal("incident reporter independently disclosed the recovered document")
 	}

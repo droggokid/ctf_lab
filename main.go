@@ -13,7 +13,16 @@ const banner = `========================================
 ========================================
 `
 
-const sessionStatus = "Session: guest  |  Clearance: PUBLIC  |  System health: OPERATIONAL"
+const sessionStatus = `Session: guest
+Clearance: PUBLIC
+System health: OPERATIONAL
+Outstanding internal incidents: 0`
+
+const incidentSessionStatus = `Session: guest
+Clearance: PUBLIC
+System health: OPERATIONAL*
+Outstanding internal incidents: 1
+*This assessment is generated automatically.`
 
 const briefing = `At 05:47, an anonymous message reaches your audit terminal:
 "The sealed case never left the building. AEGIS says it did.
@@ -52,12 +61,12 @@ func (v *vault) run(in io.Reader, out io.Writer, jobs *exercise, maintenance boo
 		v.policyLocks[policy.id] = jobs.locks[policy.id]
 	}
 	fmt.Fprint(out, banner, "\n")
-	fmt.Fprintln(out, sessionStatus)
+	fmt.Fprintln(out, jobs.statusReport())
 	fmt.Fprintln(out, "\n"+briefing)
 	if maintenance {
 		fmt.Fprintln(out, "Mode: maintenance")
 	}
-	fmt.Fprintln(out, "Type 'help' for commands.")
+	fmt.Fprintln(out, "\nType 'help' for commands.")
 
 	input := bufio.NewScanner(in)
 	scanRequests := make(chan struct{})
@@ -138,11 +147,11 @@ func (v *vault) run(in io.Reader, out io.Writer, jobs *exercise, maintenance boo
 				}
 				fmt.Fprintln(out, help)
 			case "status":
-				fmt.Fprintln(out, sessionStatus)
+				fmt.Fprintln(out, jobs.statusReport())
 			case "exit":
 				return nil
 			}
-		case "inspect", "refresh":
+		case "inspect", "refresh", "replay":
 			if maintenance {
 				jobs.maintenanceCommand(out, args)
 				continue
@@ -152,4 +161,13 @@ func (v *vault) run(in io.Reader, out io.Writer, jobs *exercise, maintenance boo
 			fmt.Fprintf(out, "Unknown command %q. Type 'help' for available commands.\n", command)
 		}
 	}
+}
+
+func (e *exercise) statusReport() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.reported {
+		return incidentSessionStatus
+	}
+	return sessionStatus
 }

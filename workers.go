@@ -15,6 +15,7 @@ const (
 	unlockUsage   = "unlock <document-id> [<document-id> ...]"
 	inspectUsage  = "inspect <document-id> <metadata|checksum|integrity>"
 	refreshUsage  = "refresh <policy-id> <cache|expiration|reconcile>"
+	replayUsage   = "replay <archive-reference>"
 	jobsUsage     = "jobs available | jobs list | jobs inspect <job-id>"
 )
 
@@ -45,8 +46,20 @@ refresh <policy-id> expiration
   Reserves: policy  |  Then requests: none
 
 refresh <policy-id> reconcile
-  Review the documents assigned to the policy for consistency.
-  Reserves: policy  |  Then requests: assigned documents`
+  Current workflow: review document assignments without opening the documents.
+  Reserves: policy  |  Then requests: none`
+
+const replayJob = `
+
+replay <archive-reference>
+  Reconstruct an archived transfer authorization.
+  Reserves: assigned policy  |  Then requests: document`
+
+const replayReveal = `
+Resource-order inversion confirmed.
+Legacy job restored: replay <archive-reference>
+Use 'jobs available' for details.
+`
 
 const maintenanceHelp = `Maintenance
   Inspect and refresh run maintenance jobs. Use jobs inspect for results or logs for progress.
@@ -63,13 +76,14 @@ const maintenanceHelp = `Maintenance
     Use policies list to find the ID of the policy to refresh.
     cache       Reload the cached copy of the policy.
     expiration  Show the policy expiry recorded for the archived shift.
-    reconcile   Review the documents assigned to the policy for consistency.`
+    reconcile   Current workflow reviews assignments without opening documents.`
 
 type maintenanceOperation struct {
-	worker       string
-	mode         string
-	resource     string
-	dependencies []string
+	worker          string
+	mode            string
+	resource        string
+	displayResource string
+	dependencies    []string
 }
 
 type job struct {
@@ -111,6 +125,10 @@ type exercise struct {
 	activeReads int
 	owners      map[string]int
 	reported    bool
+
+	integrityObserved  bool
+	reconcileObserved  bool
+	replayAvailable    bool
 }
 
 func newExercise(work func(maintenanceOperation)) *exercise {
@@ -136,6 +154,16 @@ func simulateMaintenance(op maintenanceOperation) {
 
 func prepareOperation(worker, resource, mode string) (maintenanceOperation, error) {
 	op := maintenanceOperation{worker: worker, resource: resource, mode: mode}
+	if worker == "replay" {
+		doc := findDocument(sealedTransferReportID)
+		if resource != doc.archiveRef {
+			return op, fmt.Errorf("unknown archive reference %q", resource)
+		}
+		op.resource = doc.policyID
+		op.displayResource = resource
+		op.dependencies = []string{doc.id}
+		return op, nil
+	}
 	if worker == "inspect" {
 		doc := findDocument(resource)
 		if doc == nil {
@@ -157,11 +185,6 @@ func prepareOperation(worker, resource, mode string) (maintenanceOperation, erro
 	switch mode {
 	case "cache", "expiration":
 	case "reconcile":
-		for _, doc := range documents {
-			if doc.policyID == resource {
-				op.dependencies = append(op.dependencies, doc.id)
-			}
-		}
 	default:
 		return op, fmt.Errorf("unknown refresh mode %q", mode)
 	}
@@ -175,7 +198,7 @@ func (e *exercise) start(op maintenanceOperation) string {
 		return ""
 	}
 
-	index, id := e.addJobLocked(op.worker, op.resource, op.mode)
+	index, id := e.addJobLocked(op.worker, cmp.Or(op.displayResource, op.resource), op.mode)
 	e.active++
 	e.mu.Unlock()
 
@@ -237,6 +260,11 @@ func (e *exercise) addJobLocked(worker, resource, mode string) (int, string) {
 
 func (e *exercise) execute(index int, op maintenanceOperation) {
 	e.acquire(index, op.resource)
+	if op.worker == "replay" {
+		e.mu.Lock()
+		e.jobs[index].progress = append(e.jobs[index].progress, "Reconciling assigned records...")
+		e.mu.Unlock()
+	}
 	e.work(op)
 	for _, dependency := range op.dependencies {
 		e.acquire(index, dependency)
@@ -246,6 +274,9 @@ func (e *exercise) execute(index int, op maintenanceOperation) {
 
 	result := op.result()
 	e.mu.Lock()
+	if e.revealReplayLocked(op) {
+		result += replayReveal
+	}
 	e.jobs[index].result = result
 	e.completeJobLocked(index)
 	e.active--
@@ -253,6 +284,9 @@ func (e *exercise) execute(index int, op maintenanceOperation) {
 }
 
 func (op maintenanceOperation) result() string {
+	if op.worker == "replay" {
+		return "Archived transfer authorization replay completed.\n"
+	}
 	switch op.mode {
 	case "metadata":
 		doc := findDocument(op.resource)
@@ -262,9 +296,28 @@ func (op maintenanceOperation) result() string {
 		policy := findPolicy(op.resource)
 		return fmt.Sprintf("%s  %s\nPolicy expiry (archived shift): %s\n",
 			policy.id, policy.name, cmp.Or(policy.archiveExpiry, "none recorded"))
+	case "integrity":
+		return "Policy assignment: valid.\nWorkflow: document inspection reserves the document before requesting its assigned policy.\n"
+	case "reconcile":
+		return "Document assignments: consistent.\nCurrent workflow: policy reconciliation reserves the policy and requests no documents.\nArchived workflow: policy reconciliation reserves the policy before checking its assigned documents.\n"
 	default:
 		return ""
 	}
+}
+
+// The caller must hold e.mu.
+func (e *exercise) revealReplayLocked(op maintenanceOperation) bool {
+	switch {
+	case op.worker == "inspect" && op.resource == sealedTransferReportID && op.mode == "integrity":
+		e.integrityObserved = true
+	case op.worker == "refresh" && op.resource == "P-02" && op.mode == "reconcile":
+		e.reconcileObserved = true
+	}
+	if e.replayAvailable || !e.integrityObserved || !e.reconcileObserved {
+		return false
+	}
+	e.replayAvailable = true
+	return true
 }
 
 func (e *exercise) completeJobLocked(index int) {
@@ -275,7 +328,10 @@ func (e *exercise) completeJobLocked(index int) {
 func (e *exercise) acquire(index int, resource string) {
 	e.mu.Lock()
 	e.jobs[index].waiting = resource
-	e.jobs[index].progress = append(e.jobs[index].progress, "Requesting "+resource)
+	e.jobs[index].progress = append(e.jobs[index].progress, "Requesting "+resourceLabel(resource))
+	if _, held := e.owners[resource]; held {
+		e.jobs[index].progress = append(e.jobs[index].progress, "Waiting for "+resourceKind(resource)+" owner...")
+	}
 	e.reportCircularWaitLocked(index)
 	e.mu.Unlock()
 
@@ -284,14 +340,17 @@ func (e *exercise) acquire(index int, resource string) {
 	e.mu.Lock()
 	e.jobs[index].waiting = ""
 	e.owners[resource] = index
-	e.jobs[index].progress = append(e.jobs[index].progress, "Acquired "+resource)
+	e.jobs[index].progress = append(e.jobs[index].progress, "Reserved "+resourceLabel(resource))
 	e.mu.Unlock()
 }
 
 func (e *exercise) acquirePolicy(index int, resource string, deadline time.Time) (policyAcquisition, func()) {
 	e.mu.Lock()
 	e.jobs[index].waiting = resource
-	e.jobs[index].progress = append(e.jobs[index].progress, "Requesting "+resource)
+	e.jobs[index].progress = append(e.jobs[index].progress, "Requesting "+resourceLabel(resource))
+	if _, held := e.owners[resource]; held {
+		e.jobs[index].progress = append(e.jobs[index].progress, "Waiting for "+resourceKind(resource)+" owner...")
+	}
 	e.reportCircularWaitLocked(index)
 	cancel := e.jobs[index].cancel
 	e.mu.Unlock()
@@ -307,7 +366,7 @@ func (e *exercise) acquirePolicy(index int, resource string, deadline time.Time)
 			e.mu.Lock()
 			e.jobs[index].waiting = ""
 			e.owners[resource] = index
-			e.jobs[index].progress = append(e.jobs[index].progress, "Acquired "+resource)
+			e.jobs[index].progress = append(e.jobs[index].progress, "Reserved "+resourceLabel(resource))
 			e.mu.Unlock()
 			return policyAcquired, func() { e.release(resource) }
 		}
@@ -315,6 +374,17 @@ func (e *exercise) acquirePolicy(index int, resource string, deadline time.Time)
 	}
 	e.clearWait(index)
 	return policyTimedOut, nil
+}
+
+func resourceKind(resource string) string {
+	if strings.HasPrefix(resource, "P-") {
+		return "policy"
+	}
+	return "document"
+}
+
+func resourceLabel(resource string) string {
+	return resourceKind(resource) + " " + resource
 }
 
 func (e *exercise) clearWait(index int) {
@@ -394,6 +464,31 @@ func (e *exercise) readCommand(out io.Writer, v *vault, documentIDs []string) {
 }
 
 func (e *exercise) maintenanceCommand(out io.Writer, args []string) {
+	if args[0] == "replay" {
+		e.mu.Lock()
+		available := e.replayAvailable
+		e.mu.Unlock()
+		if !available {
+			fmt.Fprintln(out, `Unknown command "replay".`)
+			return
+		}
+		if len(args) != 2 {
+			fmt.Fprintln(out, "Usage:", replayUsage)
+			return
+		}
+		op, err := prepareOperation("replay", args[1], "")
+		if err != nil {
+			fmt.Fprintln(out, err)
+			return
+		}
+		id := e.start(op)
+		if id == "" {
+			fmt.Fprintf(out, "Maintenance is busy (%d active jobs).\n", maxActiveJobs)
+			return
+		}
+		fmt.Fprintln(out, "Started", id)
+		return
+	}
 	if len(args) != 3 {
 		usage := inspectUsage
 		if args[0] == "refresh" {
@@ -420,6 +515,9 @@ func (e *exercise) jobReport(args []string) string {
 	defer e.mu.Unlock()
 	switch {
 	case len(args) == 1 && args[0] == "available":
+		if e.replayAvailable {
+			return availableJobs + replayJob + "\n"
+		}
 		return availableJobs + "\n"
 	case len(args) == 1 && args[0] == "list":
 		if len(e.jobs) == 0 {
