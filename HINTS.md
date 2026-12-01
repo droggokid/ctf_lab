@@ -2,33 +2,29 @@
 
 Read these in order and stop as soon as you have enough to continue.
 
-## Hint 1: Follow the catalogue trail
+## Hint 1: Read what is public
 
-Start with the public documents. One of them points to another document, which
-in turn identifies a policy worth inspecting.
+The public catalogue contains a trail into an older part of the system.
+Documents are not the only records worth inspecting.
 
-## Hint 2: Find the old console
+## Hint 2: Learn how the system works
 
-Policy `P-03` contains an operational note. Follow it to enter maintenance mode,
-then use `help` and `jobs available` to learn how maintenance jobs reserve and
-request resources.
+Once you find another interface, study its available jobs. Pay attention to
+what each job reserves first and what it requests later.
 
-## Hint 3: Study the sealed report
+## Hint 3: Compare old and new
 
-`D-104` is the document you need. Its metadata contains an archive reference.
-Run an integrity inspection of `D-104` and reconcile its assigned policy,
-`P-02`. Inspect the completed jobs and compare the order in which the current
-and archived workflows acquire resources.
+The briefing mentions a sealed case, and one document title matches that lead.
+Inspect its metadata and integrity, then reconcile its assigned policy. Compare
+the completed jobs to uncover a retired workflow.
 
-## Hint 4: Reveal the conflicting workflow
+## Hint 4: Look for an inversion
 
-After both investigations complete, the vault reveals a legacy `replay` job.
-Use the archive reference from `D-104`'s metadata. The replay reserves the policy
-first and later requests the document; an unlock job does the reverse.
+Two workflows need the same pair of resources, but acquire them in opposite
+orders. The job inspector and logs can show what a running job holds and awaits.
 
-## Hint 5: Create a circular wait
+## Hint 5: Make the vault contradict itself
 
-Start `replay VA-7B`. While it is still running and holds `P-02`, run
-`unlock D-104`. Use `jobs inspect <job-id>` or `logs` to check what each job
-holds and is waiting for. Once the vault reports a resource cycle, inspect the
-completed `unlock D-104` job for the recovered document and flag.
+Timing matters. Start one workflow, then start its opposite while the first is
+still holding a resource. The window is short, so having both commands ready to
+copy and paste may help. After recovery, inspect the completed jobs.

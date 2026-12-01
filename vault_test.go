@@ -161,7 +161,20 @@ exit
 	requireOutput(t, out,
 		"P-03  Operational Access\n\nType 'maintenance' at the vault prompt",
 		"vault> \nUsage: maintenance",
-		"vault> \nMaintenance mode started. Type 'help' for commands.\n\nmaintenance> \nNo jobs.",
+		`vault> 
+Maintenance mode started.
+
+ARCHIVED AUDIT QUEUE — CASE A-17
+Morning review deadline: 06:00
+
+  D-104  Metadata review: PENDING
+         Policy integrity review: PENDING
+  P-02   Document reconciliation: PENDING
+
+Use 'jobs available' to review supported operations.
+
+maintenance> 
+No jobs.`,
 		"maintenance> \nMaintenance mode is already active.",
 	)
 }

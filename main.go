@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -47,13 +47,24 @@ func main() {
 	}
 
 	v := newVault("vault.dat", authorizationTimeout)
-	if err := v.run(os.Stdin, os.Stdout, nil, false); err != nil {
+	var err error
+	if interactiveTerminal(os.Stdin, os.Stdout) {
+		jobs := newExercise(simulateMaintenance)
+		err = v.runConsole(newReadlineConsole(jobs), os.Stdout, jobs, false)
+	} else {
+		err = v.run(os.Stdin, os.Stdout, nil, false)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "Error reading command:", err)
 		os.Exit(1)
 	}
 }
 
 func (v *vault) run(in io.Reader, out io.Writer, jobs *exercise, maintenance bool) error {
+	return v.runConsole(newScannerConsole(in, out), out, jobs, maintenance)
+}
+
+func (v *vault) runConsole(console commandConsole, out io.Writer, jobs *exercise, maintenance bool) error {
 	if jobs == nil {
 		jobs = newExercise(simulateMaintenance)
 	}
@@ -68,44 +79,56 @@ func (v *vault) run(in io.Reader, out io.Writer, jobs *exercise, maintenance boo
 	}
 	fmt.Fprintln(out, "\nType 'help' for commands.")
 
-	input := bufio.NewScanner(in)
-	scanRequests := make(chan struct{})
-	scanResults := make(chan bool)
+	type readResult struct {
+		line string
+		err  error
+	}
+	readRequests := make(chan string)
+	readResults := make(chan readResult)
 	go func() {
-		for range scanRequests {
-			scanResults <- input.Scan()
+		for prompt := range readRequests {
+			line, err := console.ReadLine(prompt)
+			readResults <- readResult{line: line, err: err}
 		}
 	}()
-	defer close(scanRequests)
+	defer close(readRequests)
 
 	var incidents <-chan circularWait
 	if maintenance {
 		incidents = jobs.incidents
 	}
 	for {
+		prompt := "vault> "
 		if !maintenance {
-			fmt.Fprint(out, "\nvault> ")
+			prompt = "vault> "
 		} else {
-			fmt.Fprint(out, "\nmaintenance> ")
+			prompt = "maintenance> "
 		}
-		scanRequests <- struct{}{}
+		readRequests <- prompt
+		var line string
 	waitForInput:
 		for {
 			select {
 			case incident := <-incidents:
-				fmt.Fprintln(out)
-				v.awardIncident(out, incident)
-				fmt.Fprint(out, "\nmaintenance> ")
-			case ok := <-scanResults:
-				if !ok {
-					fmt.Fprintln(out)
-					return input.Err()
+				var alert strings.Builder
+				v.awardIncident(&alert, incident)
+				if err := console.PrintAbove(prompt, alert.String()); err != nil {
+					return err
 				}
+			case result := <-readResults:
+				if errors.Is(result.err, io.EOF) {
+					fmt.Fprintln(out)
+					return nil
+				}
+				if result.err != nil {
+					return result.err
+				}
+				line = result.line
 				break waitForInput
 			}
 		}
 
-		args := strings.Fields(input.Text())
+		args := strings.Fields(line)
 		if len(args) == 0 {
 			continue
 		}
@@ -139,7 +162,16 @@ func (v *vault) run(in io.Reader, out io.Writer, jobs *exercise, maintenance boo
 				}
 				maintenance = true
 				incidents = jobs.incidents
-				fmt.Fprintln(out, "Maintenance mode started. Type 'help' for commands.")
+				fmt.Fprintln(out, `Maintenance mode started.
+
+ARCHIVED AUDIT QUEUE — CASE A-17
+Morning review deadline: 06:00
+
+  D-104  Metadata review: PENDING
+         Policy integrity review: PENDING
+  P-02   Document reconciliation: PENDING
+
+Use 'jobs available' to review supported operations.`)
 			case "help":
 				if maintenance {
 					fmt.Fprintln(out, maintenanceHelp)
